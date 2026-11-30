@@ -10,3 +10,15 @@ app:
   jwt:
     secret: ${APP_JWT_SECRET}
     ttl: PT2H
+
+logging:
+  pattern:
+    correlation: "[%X{correlationId:-}] "
+  level:
+    com.luxstay.hms: INFO
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
