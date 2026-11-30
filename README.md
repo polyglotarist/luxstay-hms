@@ -72,7 +72,7 @@ Step-by-step build instructions: [docs/documentation](docs/documentation/00-inde
 - [x] Step 5 – Rooms module
 - [x] Step 6 – CI with GitHub Actions and 80% coverage gate
 - [x] Step 7 – JWT security and roles
-- [ ] Step 8 – Logging and production profile
+- [x] Step 8 – Logging and production profile
 - [ ] Step 9 – Guests
 - [ ] Step 10 – Reservations
 - [ ] Step 11 – Billing
