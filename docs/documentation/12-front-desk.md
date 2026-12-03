@@ -118,6 +118,9 @@ There's no migration in this step; it only uses existing tables.
            if (today.isBefore(res.getCheckIn())) {
                throw new BusinessRuleException("Check-in opens on " + res.getCheckIn());
            }
+           if (!today.isBefore(res.getCheckOut())) {
+               throw new BusinessRuleException("This stay ended on " + res.getCheckOut());
+           }
            Room room = res.getRoom();
            if (room.getStatus() != RoomStatus.VACANT_CLEAN) {
                throw new BusinessRuleException("Room " + room.getNumber() + " is not ready (" + room.getStatus() + ")");
@@ -164,6 +167,11 @@ There's no migration in this step; it only uses existing tables.
            if (newRoom.getStatus() == RoomStatus.OUT_OF_ORDER) {
                throw new BusinessRuleException("Room " + newRoom.getNumber() + " is out of order");
            }
+           int party = res.getAdults() + res.getChildren();
+           if (party > newRoom.getRoomType().getMaxOccupancy()) {
+               throw new BusinessRuleException("Room " + newRoom.getNumber() + " sleeps at most "
+                   + newRoom.getRoomType().getMaxOccupancy() + ", but the party is " + party);
+           }
            if (reservationRepository.existsOverlappingExcluding(newRoomId, res.getCheckIn(), res.getCheckOut(),
                    ReservationStatus.ACTIVE, res.getId())) {
                throw new RoomUnavailableException("Room " + newRoom.getNumber() + " is booked for these dates");
@@ -190,6 +198,8 @@ There's no migration in this step; it only uses existing tables.
    }
    ```
    - *Check-in posts the whole stay to the bill, so the guest can settle any time before leaving.*
+   - *Check-in is only possible from the arrival date up to the day before check-out. Without the second check, a guest could be checked in to a stay that is already over, and the room would stay `OCCUPIED` for nobody.*
+   - *A room change checks the new room is big enough for the party, just as booking does (Step 10). Otherwise an "upgrade" could put four guests into a king room.*
    - *Moving a checked-in guest marks the old room dirty and the new one occupied. The price stays the same, which is how a complimentary upgrade works.*
 
 8. Create `controller/FrontDeskController.java`:
@@ -268,6 +278,8 @@ There's no migration in this step; it only uses existing tables.
             res.setRoom(room);
             res.setCheckIn(TODAY);
             res.setCheckOut(TODAY.plusDays(2));
+            res.setAdults(2);
+            res.setChildren(0);
             res.setStatus(ReservationStatus.CONFIRMED);
             res.setTotalAmount(new BigDecimal("900.00"));
             when(reservationRepository.findById(5L)).thenReturn(Optional.of(res));
@@ -302,6 +314,16 @@ There's no migration in this step; it only uses existing tables.
         }
 
         @Test
+        void checkIn_onOrAfterDepartureDate_isRejected() {
+            res.setCheckIn(TODAY.minusDays(2));
+            res.setCheckOut(TODAY);
+
+            assertThatThrownBy(() -> service.checkIn(5L))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("ended");
+        }
+
+        @Test
         void checkOut_withUnpaidBalance_isRejected() {
             res.setStatus(ReservationStatus.CHECKED_IN);
             when(folioService.balanceOf(5L)).thenReturn(new BigDecimal("12.50"));
@@ -330,10 +352,7 @@ There's no migration in this step; it only uses existing tables.
         void changeRoom_whenCheckedIn_swapsRoomStatuses() {
             res.setStatus(ReservationStatus.CHECKED_IN);
             room.setStatus(RoomStatus.OCCUPIED);
-            Room suite = new Room();
-            suite.setId(112L);
-            suite.setNumber("112");
-            suite.setStatus(RoomStatus.VACANT_CLEAN);
+            Room suite = room(112L, "112", RoomStatus.VACANT_CLEAN, 3);
             when(roomRepository.findByIdForUpdate(112L)).thenReturn(Optional.of(suite));
             when(reservationRepository.existsOverlappingExcluding(any(), any(), any(), any(), any())).thenReturn(false);
 
@@ -346,14 +365,34 @@ There's no migration in this step; it only uses existing tables.
 
         @Test
         void changeRoom_toBookedRoom_isRejected() {
-            Room other = new Room();
-            other.setId(102L);
-            other.setNumber("102");
-            other.setStatus(RoomStatus.VACANT_CLEAN);
+            Room other = room(102L, "102", RoomStatus.VACANT_CLEAN, 2);
             when(roomRepository.findByIdForUpdate(102L)).thenReturn(Optional.of(other));
             when(reservationRepository.existsOverlappingExcluding(any(), any(), any(), any(), any())).thenReturn(true);
 
             assertThatThrownBy(() -> service.changeRoom(5L, 102L)).isInstanceOf(RoomUnavailableException.class);
+        }
+
+        @Test
+        void changeRoom_toRoomTooSmallForTheParty_isRejected() {
+            res.setChildren(1);
+            Room king = room(103L, "103", RoomStatus.VACANT_CLEAN, 2);
+            when(roomRepository.findByIdForUpdate(103L)).thenReturn(Optional.of(king));
+
+            assertThatThrownBy(() -> service.changeRoom(5L, 103L))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("sleeps at most 2");
+            assertThat(res.getRoom()).isSameAs(room);
+        }
+
+        private Room room(Long id, String number, RoomStatus status, int maxOccupancy) {
+            RoomType type = new RoomType();
+            type.setMaxOccupancy(maxOccupancy);
+            Room r = new Room();
+            r.setId(id);
+            r.setNumber(number);
+            r.setStatus(status);
+            r.setRoomType(type);
+            return r;
         }
     }
     ```

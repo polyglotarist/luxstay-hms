@@ -115,6 +115,9 @@ Cleaning tasks appear automatically when guests check out and every morning for 
 
        boolean existsByRoomIdAndTypeAndScheduledFor(Long roomId, TaskType type, LocalDate date);
 
+       /** Open maintenance on a room: any MAINTENANCE task not yet inspected. */
+       boolean existsByRoomIdAndTypeAndStatusNot(Long roomId, TaskType type, TaskStatus status);
+
        @Override
        @EntityGraph(attributePaths = {"room", "assignedTo"})
        Optional<HousekeepingTask> findById(Long id);
@@ -271,9 +274,21 @@ Cleaning tasks appear automatically when guests check out and every morning for 
            HousekeepingTask task = findTask(taskId);
            TaskResponse response = moveTo(task, TaskStatus.INSPECTED);
            Room room = task.getRoom();
-           if (room.getStatus() != RoomStatus.OCCUPIED) {
-               room.setStatus(RoomStatus.VACANT_CLEAN);
-               log.info("Room {} inspected and ready to sell", room.getNumber());
+           // Only the task that made the room unsellable can make it sellable again.
+           // Stayover and turndown tasks are for a guest who is (or was) in the room; they never change its status.
+           boolean releasesRoom = switch (task.getType()) {
+               case DEPARTURE_CLEAN -> room.getStatus() == RoomStatus.VACANT_DIRTY;
+               case MAINTENANCE -> room.getStatus() == RoomStatus.OUT_OF_ORDER;
+               case STAYOVER, TURNDOWN -> false;
+           };
+           if (releasesRoom) {
+               if (taskRepository.existsByRoomIdAndTypeAndStatusNot(room.getId(), TaskType.MAINTENANCE, TaskStatus.INSPECTED)) {
+                   room.setStatus(RoomStatus.OUT_OF_ORDER);
+                   log.info("Room {} is clean but still has open maintenance; kept out of order", room.getNumber());
+               } else {
+                   room.setStatus(RoomStatus.VACANT_CLEAN);
+                   log.info("Room {} inspected and ready to sell", room.getNumber());
+               }
            }
            return response;
        }
@@ -306,6 +321,7 @@ Cleaning tasks appear automatically when guests check out and every morning for 
    }
    ```
    - *Only an **inspected** room goes back to `VACANT_CLEAN`, which is the status check-in requires (Step 12).*
+   - *And only the right task releases it: a departure clean on a `VACANT_DIRTY` room, or a maintenance task on an `OUT_OF_ORDER` room. "Not occupied" isn't enough. A turndown inspected after the guest left would otherwise sell a dirty room, and a departure clean inspected while the plumber is still due would sell a broken one. While any maintenance task on the room is open, it stays `OUT_OF_ORDER`.*
    - *A broken room is taken out of order immediately, unless a guest is in it.*
 
 10. Create `event/HousekeepingEventListener.java`:
@@ -519,6 +535,60 @@ Cleaning tasks appear automatically when guests check out and every morning for 
             assertThat(response.type()).isEqualTo(TaskType.MAINTENANCE);
             assertThat(response.priority()).isEqualTo(TaskPriority.HIGH);
         }
+
+        private void inspectFromPending() {
+            when(taskRepository.findById(1L)).thenReturn(Optional.of(task));
+            service.start(1L);
+            service.complete(1L);
+            service.inspect(1L);
+        }
+
+        @Test
+        void inspectingATurndown_afterTheGuestLeft_doesNotMarkTheRoomClean() {
+            task.setType(TaskType.TURNDOWN);
+
+            inspectFromPending();
+
+            assertThat(room.getStatus()).isEqualTo(RoomStatus.VACANT_DIRTY);
+        }
+
+        @Test
+        void inspectingADepartureClean_withOpenMaintenance_keepsTheRoomOutOfOrder() {
+            when(taskRepository.existsByRoomIdAndTypeAndStatusNot(101L, TaskType.MAINTENANCE, TaskStatus.INSPECTED))
+                .thenReturn(true);
+
+            inspectFromPending();
+
+            assertThat(room.getStatus()).isEqualTo(RoomStatus.OUT_OF_ORDER);
+        }
+
+        @Test
+        void inspectingADepartureClean_whenANewGuestIsIn_leavesTheRoomOccupied() {
+            room.setStatus(RoomStatus.OCCUPIED);
+
+            inspectFromPending();
+
+            assertThat(room.getStatus()).isEqualTo(RoomStatus.OCCUPIED);
+        }
+
+        @Test
+        void inspectingTheLastMaintenanceTask_putsTheRoomBackOnSale() {
+            task.setType(TaskType.MAINTENANCE);
+            room.setStatus(RoomStatus.OUT_OF_ORDER);
+
+            inspectFromPending();
+
+            assertThat(room.getStatus()).isEqualTo(RoomStatus.VACANT_CLEAN);
+        }
+
+        @Test
+        void inspectingADepartureClean_onAnOutOfOrderRoom_doesNotPutItBackOnSale() {
+            room.setStatus(RoomStatus.OUT_OF_ORDER);
+
+            inspectFromPending();
+
+            assertThat(room.getStatus()).isEqualTo(RoomStatus.OUT_OF_ORDER);
+        }
     }
     ```
 
@@ -548,7 +618,7 @@ Cleaning tasks appear automatically when guests check out and every morning for 
     git commit -m "feat: Step 14 – add housekeeping tasks, inspections and maintenance" -m "- V8 creates housekeeping_task; PENDING -> IN_PROGRESS -> DONE -> INSPECTED, no skipping
     - GuestCheckedOutEvent creates a HIGH DEPARTURE_CLEAN task in the same transaction
     - Daily 08:00 STAYOVER and 18:00 TURNDOWN tasks for occupied rooms (@Scheduled)
-    - Inspection sets the room VACANT_CLEAN; maintenance report sets OUT_OF_ORDER"
+    - Inspection releases the room only from the task that blocked it, and never while maintenance is open; maintenance report sets OUT_OF_ORDER"
     git push -u origin feature/step-14-housekeeping
     ```
     - *PR title: `feat: Step 14 – housekeeping`.*

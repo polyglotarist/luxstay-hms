@@ -245,7 +245,9 @@ A menu, in-room orders that move from kitchen to door and land on the guest's bi
        @Query("select coalesce(sum(t.partySize), 0) from TableReservation t where t.reservedAt = :slot")
        long coversAt(@Param("slot") LocalDateTime slot);
 
-       List<TableReservation> findByReservedAtBetweenOrderByReservedAtAsc(LocalDateTime from, LocalDateTime to);
+       /** Half-open range [from, to): "to" is the next midnight, which is not included. */
+       List<TableReservation> findByReservedAtGreaterThanEqualAndReservedAtLessThanOrderByReservedAtAsc(
+           LocalDateTime from, LocalDateTime to);
    }
    ```
 
@@ -479,12 +481,14 @@ A menu, in-room orders that move from kitchen to door and land on the guest's bi
 
         @Override
         public List<TableReservationResponse> getTables(LocalDate date) {
-            return tableRepository.findByReservedAtBetweenOrderByReservedAtAsc(date.atStartOfDay(), date.atTime(LocalTime.MAX))
+            return tableRepository.findByReservedAtGreaterThanEqualAndReservedAtLessThanOrderByReservedAtAsc(
+                    date.atStartOfDay(), date.plusDays(1).atStartOfDay())
                 .stream().map(diningMapper::toResponse).toList();
         }
     }
     ```
     - *This class writes its constructor by hand (no `@RequiredArgsConstructor`) because one argument comes from YAML via `@Value`.*
+    - *The day's tables are a half-open range: from midnight, up to but not including the next midnight. Don't use `Between` with `LocalTime.MAX` (23:59:59.999999999): PostgreSQL keeps microseconds, so it rounds that up to the next midnight, and a table booked for 00:00 tomorrow would show up on today's list as well.*
     - *The guest pays for room service only when it's **delivered**; a cancelled order never reaches the bill.*
 
 12. Create `controller/DiningController.java`:
