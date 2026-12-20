@@ -306,6 +306,11 @@ Employees belong to departments, are linked to their login, and work shifts. Hou
            employee.setDepartment(request.department());
            employee.setPosition(request.position());
            if (request.appUserId() != null) {
+               boolean alreadyMine = employee.getAppUser() != null
+                   && request.appUserId().equals(employee.getAppUser().getId());
+               if (!alreadyMine && employeeRepository.existsByAppUserId(request.appUserId())) {
+                   throw new BusinessRuleException("User " + request.appUserId() + " is already linked to another employee");
+               }
                employee.setAppUser(userRepository.findById(request.appUserId())
                    .orElseThrow(() -> new ResourceNotFoundException("User", request.appUserId())));
            }
@@ -318,6 +323,7 @@ Employees belong to departments, are linked to their login, and work shifts. Hou
    }
    ```
    - *Employees are deactivated, never deleted, so their history stays intact.*
+   - *`app_user_id` is `UNIQUE`, so a login can belong to only one employee. Checking first turns a second link into a clear **409** ("already linked to another employee") instead of a database constraint error. Re-saving an employee with their own login is still allowed.*
 
 10. Create `controller/StaffController.java`:
     ```java
@@ -478,6 +484,30 @@ Employees belong to departments, are linked to their login, and work shifts. Hou
 
             assertThatThrownBy(() -> service.getMyShifts("guest@luxstay.test", LocalDate.now(), LocalDate.now()))
                 .isInstanceOf(ResourceNotFoundException.class);
+        }
+
+        @Test
+        void create_linkedToALoginAnotherEmployeeHas_throws() {
+            when(employeeRepository.existsByAppUserId(4L)).thenReturn(true);
+
+            assertThatThrownBy(() -> service.create(
+                    new EmployeeRequest("Sofia", "Marin", Department.HOUSEKEEPING, "Room Attendant", 4L)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("already linked");
+        }
+
+        @Test
+        void update_keepingItsOwnLogin_isAllowed() {
+            AppUser login = new AppUser();
+            login.setId(4L);
+            Employee e = sofia();
+            e.setAppUser(login);
+            when(employeeRepository.findById(1L)).thenReturn(Optional.of(e));
+            when(userRepository.findById(4L)).thenReturn(Optional.of(login));
+
+            assertThat(service.update(1L,
+                    new EmployeeRequest("Sofia", "Marin", Department.HOUSEKEEPING, "Head Housekeeper", 4L)).position())
+                .isEqualTo("Head Housekeeper");
         }
     }
     ```

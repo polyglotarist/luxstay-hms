@@ -415,6 +415,7 @@ Every reservation gets a **folio** (the guest's bill). Any outlet can post charg
         public FolioResponse postCharge(Long folioId, PostChargeRequest request) {
             Folio folio = find(folioId);
             addCharge(folio, request.outlet(), request.description(), request.amount());
+            folioRepository.flush();
             return folioMapper.toResponse(folio);
         }
 
@@ -446,6 +447,7 @@ Every reservation gets a **folio** (the guest's bill). Any outlet can post charg
             payment.setPaidAt(clock.instant());
             folio.addPayment(payment);
             log.info("Payment {} of {} on folio {}", result.transactionRef(), request.amount(), folioId);
+            folioRepository.flush();
             return folioMapper.toResponse(folio);
         }
 
@@ -503,6 +505,7 @@ Every reservation gets a **folio** (the guest's bill). Any outlet can post charg
     }
     ```
     - *A guest can't overpay, and a settled bill can't take new charges.*
+    - *`flush()` before mapping: a new charge or payment only gets its database id when Hibernate writes it, which normally happens at commit, after the response is built. Without the flush, the new line comes back with `"id": null`.*
     - *Penalties aren't taxed (`PENALTY(false)` in the enum).*
 
 13. Connect reservations to billing. In `ReservationServiceImpl`:
